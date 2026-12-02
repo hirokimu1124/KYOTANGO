@@ -405,7 +405,10 @@ function onSamples(f32) {
   if (now - rec.silentSince < 1000 && rec.silentAlert) { rec.silentAlert.remove(); rec.silentAlert = null; }
 }
 
-/** たまったMP3を1つの区切りとして送信キューに入れる。final のときはエンコーダーの残りも出し切る */
+/**
+ * たまったMP3を1つの区切りとして送信キューに入れる。final のときはエンコーダーの残りも出し切り、
+ * キューに入れずに返す（終了の連絡と1回にまとめて送り、待ち時間を減らすため）
+ */
 function cutChunk(final) {
   if (final) {
     if (rec.pcm.length) {
@@ -415,7 +418,7 @@ function cutChunk(final) {
     const tail = rec.encoder.flush();
     if (tail.length) { rec.mp3.push(tail); rec.mp3Bytes += tail.length; }
   }
-  if (!rec.mp3Bytes) return;
+  if (!rec.mp3Bytes) return null;
   const bytes = new Uint8Array(rec.mp3Bytes);
   let k = 0;
   rec.mp3.forEach(b => { bytes.set(new Uint8Array(b.buffer, b.byteOffset, b.length), k); k += b.length; });
@@ -423,7 +426,10 @@ function cutChunk(final) {
   const start = rec.chunkStartSamples / OUT_RATE;
   const dur = (rec.samples - rec.chunkStartSamples) / OUT_RATE;
   rec.chunkStartSamples = rec.samples;
-  enqueue({ action: 'chunk', seq: rec.seq++, start: round1(start), dur: round1(dur), data: toBase64(bytes) });
+  const part = { seq: rec.seq++, start: round1(start), dur: round1(dur), data: toBase64(bytes) };
+  if (final) return part;
+  enqueue(Object.assign({ action: 'chunk' }, part));
+  return null;
 }
 
 function toBase64(bytes) {
@@ -443,14 +449,16 @@ async function pump() {
   q.busy = true;
   while (queue.length && !q.fatal) {
     const task = queue[0];
-    const body = Object.assign({ recId: q.recId }, task);
+    // recId は送る直前に入れる（録音開始の連絡が先に済んでから決まるため）
+    const body = task.action === 'start' ? Object.assign({}, task) : Object.assign({ recId: q.recId }, task);
     const version = ev.version;
-    if (task.action === 'stop' || version !== q.eventsSentVersion) body.events = ev.list;
+    if (task.action !== 'start' && (task.action === 'stop' || version !== q.eventsSentVersion)) body.events = ev.list;
     try {
       const res = await api(task.action, body);
       queue.shift();
       q.eventsSentVersion = version;
       q.fails = 0;
+      if (task.action === 'start') onStarted(res);
       if (task.action === 'chunk') q.sent++;
       if (task.action === 'stop') onStopped(res);
     } catch (e) {
@@ -632,19 +640,8 @@ $('startBtn').addEventListener('click', async () => {
   const names = list.map((m, i) => (i + 1) + '. ' + m.id + ' ' + m.name).join('\n');
   if (!confirm('この順番で録音を始めます。よろしいですか？\n\n' + names)) return;
   members = list;
-  $('startBtn').disabled = true;
-  $('startBtn').textContent = '準備中…';
-  try {
-    const res = await api('start', { members });
-    if (res.warning) showAlert('warn', res.warning, true);
-    q.recId = res.recId;
-    localStorage.setItem(ACTIVE_KEY, JSON.stringify({ recId: res.recId, label: members.map(m => m.name).join('・'), at: Date.now() }));
-  } catch (e) {
-    showAlert('err', '録音を始められませんでした：' + e.message, true);
-    $('startBtn').textContent = '● 録音開始';
-    updateStart();
-    return;
-  }
+  // サーバーの準備（フォルダ作成など）を待たずに録音を始める。開始の連絡はキューの先頭で裏で送る
+  enqueue({ action: 'start', members });
   rec.encoder = new lamejs.Mp3Encoder(1, OUT_RATE, KBPS);
   rec.silentSince = Date.now();
   rs.carry = new Float32Array(0); rs.t = 0;
@@ -672,8 +669,10 @@ $('stopBtn').addEventListener('click', finishAll);
 function stopRecording() {
   audio.recording = false;
   clearInterval(timerId);
-  cutChunk(true);
-  enqueue({ action: 'stop', total: rec.seq });
+  const lastPart = cutChunk(true);
+  // 最後の断片と終了の連絡を1回で送る。サーバーはすぐ返事をし、1本のMP3へのまとめは後で行う
+  enqueue(Object.assign({ action: 'stop', total: rec.seq }, lastPart || {}));
+  rec.totalSec = nowSec();
   if (audio.stream) audio.stream.getTracks().forEach(t => t.stop());
   if (rec.silentAlert) { rec.silentAlert.remove(); rec.silentAlert = null; }
   if (wakeLock) wakeLock.release().catch(() => {});
@@ -682,16 +681,22 @@ function stopRecording() {
   const t = setInterval(() => {
     if (!queue.length || q.fatal) { clearInterval(t); return; }
     const n = queue.filter(x => x.action === 'chunk').length;
-    $('doneText').textContent = n ? '残り ' + n + ' 区切りを送信中です。このページを閉じずにお待ちください。' : '録音を1つのファイルにまとめています…（1分ほどかかることがあります）';
+    $('doneText').textContent = n ? '残り ' + n + ' 区切りを送信中です。このページを閉じずにお待ちください。' : '保存を確認しています…';
   }, 500);
+}
+
+function onStarted(res) {
+  q.recId = res.recId;
+  if (res.warning) showAlert('warn', res.warning, true);
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ recId: res.recId, label: members.map(m => m.name).join('・'), at: Date.now() }));
 }
 
 function onStopped(res) {
   localStorage.removeItem(ACTIVE_KEY);
   localStorage.removeItem(DRAFT_KEY);
   $('doneTitle').textContent = '保存しました';
-  $('doneText').textContent = '録音時間 約' + (res.minutes || 0) + '分。先生のGoogleドライブに「' + (res.name || '') + '」として保存されました。このページは閉じてかまいません。' +
-    (res.missing && res.missing.length ? '（' + res.missing.length + ' 区切りぶん届かなかった部分があります）' : '');
+  $('doneText').textContent = '録音時間 ' + fmt(rec.totalSec || 0) + '。録音は先生のGoogleドライブに届きました。このページは閉じてかまいません。' +
+    '（数分以内に「' + (res.name || '') + '」という1つのファイルにまとめられます）';
   $('againBtn').classList.remove('hidden');
 }
 $('againBtn').addEventListener('click', () => location.reload());
@@ -716,7 +721,7 @@ function resumeCheck() {
       const res = await api('stop', { recId: active.recId, total: 0 });
       localStorage.removeItem(ACTIVE_KEY);
       box.className = 'alert ok';
-      box.textContent = '前回の録音を保存しました（約' + (res.minutes || 0) + '分）。';
+      box.textContent = '前回の録音を保存しました。数分以内に1つのファイルにまとめられます。';
     } catch (e) {
       if (e.fatal) { localStorage.removeItem(ACTIVE_KEY); box.remove(); return; }
       btn.disabled = false;
