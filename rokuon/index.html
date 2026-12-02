@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>発表会の録音</title>
+<style>
+  :root { --ink:#1f2933; --sub:#52606d; --line:#d9e2ec; --bg:#f5f7fa; --main:#2563eb; --rec:#dc2626; --ok:#15803d; --warn:#b45309; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif; color:var(--ink); background:var(--bg); line-height:1.6; }
+  main { max-width: 820px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .lead { color: var(--sub); margin: 0 0 18px; font-size: 14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:14px; }
+  .card h2 { font-size:16px; margin:0 0 10px; }
+  .step { display:inline-block; width:24px; height:24px; border-radius:50%; background:var(--main); color:#fff; text-align:center; font-size:13px; line-height:24px; margin-right:6px; }
+  input[type=text], select { font-size:16px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; width:100%; background:#fff; font-family:inherit; }
+  input.bad { border-color: var(--rec); background:#fff5f5; }
+  button { font-size:16px; padding:10px 16px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; font-family:inherit; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:var(--main); color:#fff; border-color:var(--main); }
+  button.rec { background:var(--rec); color:#fff; border-color:var(--rec); }
+  button.big { width:100%; font-size:19px; padding:16px; font-weight:700; }
+  button.small { font-size:14px; padding:6px 10px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .muted { color:var(--sub); font-size:13px; }
+  .meter { height:14px; background:#e4e7eb; border-radius:7px; overflow:hidden; flex:1; min-width:140px; }
+  .meter > div { height:100%; width:0; background:var(--ok); transition:width .1s; }
+  table.reg { width:100%; border-collapse:collapse; }
+  table.reg th { font-size:13px; color:var(--sub); font-weight:normal; text-align:left; padding:2px 4px; }
+  table.reg td { padding:4px; }
+  table.reg td.n { width:34px; text-align:center; font-weight:700; color:var(--main); }
+  table.reg td.id { width:150px; }
+  table.reg td.ops { width:120px; white-space:nowrap; }
+  .plan { background:#eef2ff; border-radius:8px; padding:8px 12px; font-size:15px; margin-top:10px; }
+  .status { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  .dot { width:14px; height:14px; border-radius:50%; background:var(--rec); display:inline-block; animation: blink 1.2s infinite; vertical-align:middle; }
+  @keyframes blink { 50% { opacity:.25; } }
+  .elapsed { font-variant-numeric: tabular-nums; font-weight:700; font-size:20px; }
+  .phase { font-size:20px; font-weight:700; margin:0; }
+  .countdown { font-size:64px; font-weight:800; font-variant-numeric: tabular-nums; line-height:1.1; margin:6px 0; }
+  .countdown.soon { color: var(--warn); }
+  .countdown.over { color: var(--rec); animation: blink 1s infinite; }
+  .cdsub { color:var(--sub); font-size:14px; }
+  .qbtns { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+  table.prog { width:100%; border-collapse:collapse; font-size:15px; }
+  table.prog td { padding:6px 4px; border-bottom:1px solid var(--line); }
+  table.prog tr.cur td { background:#fff7ed; font-weight:700; }
+  table.prog td.t { text-align:right; color:var(--sub); font-variant-numeric: tabular-nums; }
+  .alert { border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:15px; }
+  .alert.err { background:#fef2f2; border:1px solid #fecaca; color:#991b1b; }
+  .alert.warn { background:#fffbeb; border:1px solid #fde68a; color:#92400e; }
+  .alert.ok { background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; }
+  .hidden { display:none !important; }
+  .note { font-size:14px; background:#f8fafc; border-left:4px solid var(--main); padding:8px 12px; margin:10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>発表会の録音</h1>
+  <p class="lead">発表者を発表順に登録してから録音を始めます。タイマーは目安です。時間を過ぎても録音は止まらないので、実際の発表が終わったら次へ進めてください。録音は先生のGoogleドライブに保存されます。</p>
+
+  <div id="alerts"></div>
+
+  <!-- 準備 -->
+  <section id="setup">
+    <div class="card">
+      <h2><span class="step">1</span>発表者を発表順に登録する</h2>
+      <table class="reg">
+        <thead><tr><th></th><th>学籍番号</th><th>氏名</th><th></th></tr></thead>
+        <tbody id="regBody"></tbody>
+      </table>
+      <div class="row" style="margin-top:8px">
+        <button class="small" id="addRow">＋ 発表者を追加</button>
+        <span class="muted">空の行は無視されます。↑↓で順番を入れ替えられます。</span>
+      </div>
+      <div class="plan" id="planText">設定を読み込み中…</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">2</span>マイクを確認する</h2>
+      <div class="row">
+        <button id="micBtn">マイクを使う</button>
+        <select id="micSel" class="hidden" style="flex:1;min-width:200px"></select>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <span class="muted">音の大きさ</span><div class="meter"><div id="meter"></div></div>
+      </div>
+      <p class="muted" style="margin-bottom:0">話すと緑のバーが動けばOKです。PCはグループの真ん中に置いてください。</p>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">3</span>録音を始める</h2>
+      <button id="startBtn" class="rec big" disabled>● 録音開始</button>
+      <p class="muted" id="startHint" style="margin:6px 0 0"></p>
+      <p class="note">録音中は、このタブを閉じたりPCをスリープにしたりしないでください。ほかのタブを見るのは大丈夫です。</p>
+    </div>
+  </section>
+
+  <!-- 録音中 -->
+  <section id="recording" class="hidden">
+    <div class="card">
+      <div class="status">
+        <div><span class="dot"></span> 録音中</div>
+        <div class="elapsed" id="elapsed">0:00</div>
+        <div class="meter" style="max-width:180px"><div id="meter2"></div></div>
+        <div class="muted" id="sendState">送信の準備中…</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <p class="phase" id="phaseText">発表の開始前</p>
+      <div class="countdown" id="countdown">--:--</div>
+      <div class="cdsub" id="cdSub"></div>
+      <div style="margin-top:14px">
+        <button id="mainBtn" class="primary big"></button>
+        <div class="row" style="margin-top:8px">
+          <button class="small" id="subBtn"></button>
+          <button class="small" id="undoBtn">1つ前に戻す</button>
+        </div>
+      </div>
+      <div id="qBox" class="hidden" style="margin-top:16px">
+        <div class="muted">質問が出たら、質問した人を押してください</div>
+        <div class="qbtns" id="qBtns"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>進み具合</h2>
+      <table class="prog" id="progTable"></table>
+    </div>
+
+    <div class="card">
+      <button id="stopBtn" class="small">■ 録音を終了する</button>
+      <span class="muted">（全員が終わったら、上のボタンから終了できます）</span>
+    </div>
+  </section>
+
+  <!-- 終了 -->
+  <section id="done" class="hidden">
+    <div class="card">
+      <h2 id="doneTitle">保存しています…</h2>
+      <p id="doneText" class="muted">このページを閉じずにお待ちください。</p>
+      <button id="againBtn" class="hidden">別の録音を始める</button>
+    </div>
+  </section>
+</main>
+
+<script src="lame.min.js"></script>
+<script>
+'use strict';
+
+const CHUNK_SECONDS = 30;
+const OUT_RATE = 16000;
+const KBPS = 32;
+const ACTIVE_KEY = 'rokuon-active';
+const DRAFT_KEY = 'rokuon-draft';
+
+// ───── 接続先（リンクの # 以降：api=GASのURL, k=合言葉） ─────
+const params = new URLSearchParams(location.hash.slice(1));
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+const API = params.get('api') || localStorage.getItem('rokuon-api') || '';
+const TOKEN = params.get('k') || localStorage.getItem('rokuon-k') || '';
+if (params.get('api')) { localStorage.setItem('rokuon-api', API); localStorage.setItem('rokuon-k', TOKEN); }
+
+const $ = id => document.getElementById(id);
+let settings = null;      // { presentMin, qaMin, sound, maxPresenters }
+let members = [];         // [{ id, name }]（発表順）
+
+function showAlert(kind, text, keep) {
+  const div = document.createElement('div');
+  div.className = 'alert ' + kind;
+  div.textContent = text;
+  $('alerts').appendChild(div);
+  if (!keep) setTimeout(() => div.remove(), 12000);
+  return div;
+}
+
+async function api(action, body) {
+  const res = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action, token: TOKEN }, body || {})) });
+  if (!res.ok) throw new Error('通信エラー（' + res.status + '）');
+  const json = await res.json();
+  if (!json.ok) {
+    const err = new Error(json.error || 'エラーが起きました');
+    // 合言葉違い・終了済みなど、やり直しても通らないもの
+    err.fatal = json.code === 'token' || /終了しています|見つかりません|正しくありません/.test(json.error || '');
+    throw err;
+  }
+  return json;
+}
+
+// ───── 準備画面：発表者の登録 ─────
+async function init() {
+  restoreDraft();
+  if (!API || !TOKEN) {
+    showAlert('err', 'このページは先生から配布されたリンクから開いてください（リンクの最後まで含めて開く必要があります）。', true);
+    $('planText').textContent = '—';
+    return;
+  }
+  resumeCheck();
+  try {
+    settings = (await api('config')).settings;
+    $('planText').textContent = '目安の時間（先生の設定）：1人あたり 発表 ' + settings.presentMin + '分' +
+      (settings.qaMin > 0 ? '・質疑 ' + settings.qaMin + '分' : '（質疑なし）');
+  } catch (e) {
+    showAlert('err', '設定を読み込めませんでした：' + e.message, true);
+  }
+  updateStart();
+}
+
+function regRows() { return [...$('regBody').rows]; }
+
+function addRow(id, name) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td class="n"></td>' +
+    '<td class="id"><input type="text" class="sid" inputmode="numeric" autocomplete="off" placeholder="例：24010001" maxlength="20"></td>' +
+    '<td><input type="text" class="sname" autocomplete="off" placeholder="例：山田 太郎" maxlength="40"></td>' +
+    '<td class="ops"><button class="small up" title="上へ">↑</button> <button class="small down" title="下へ">↓</button> <button class="small del" title="削除">✕</button></td>';
+  tr.querySelector('.sid').value = id || '';
+  tr.querySelector('.sname').value = name || '';
+  $('regBody').appendChild(tr);
+  renumber();
+}
+
+function renumber() {
+  regRows().forEach((tr, i) => { tr.cells[0].textContent = i + 1; });
+  $('addRow').disabled = regRows().length >= ((settings && settings.maxPresenters) || 12);
+}
+
+$('addRow').addEventListener('click', () => { addRow(); saveDraft(); });
+$('regBody').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const tr = b.closest('tr');
+  if (b.classList.contains('up') && tr.previousElementSibling) tr.parentNode.insertBefore(tr, tr.previousElementSibling);
+  if (b.classList.contains('down') && tr.nextElementSibling) tr.parentNode.insertBefore(tr.nextElementSibling, tr);
+  if (b.classList.contains('del')) { tr.remove(); if (!regRows().length) addRow(); }
+  renumber(); saveDraft(); updateStart();
+});
+$('regBody').addEventListener('input', () => { saveDraft(); updateStart(); });
+
+/** 入力を読み、問題があれば理由を返す */
+function readMembers() {
+  const list = [];
+  const seen = {};
+  let problem = '';
+  regRows().forEach((tr, i) => {
+    const idEl = tr.querySelector('.sid'), nameEl = tr.querySelector('.sname');
+    const id = idEl.value.replace(/[\s　]/g, '').replace(/[０-９Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+    const name = nameEl.value.trim().replace(/\s+/g, ' ');
+    idEl.classList.remove('bad'); nameEl.classList.remove('bad');
+    if (!id && !name) return;
+    if (!/^[0-9A-Za-z\-]{1,20}$/.test(id)) { idEl.classList.add('bad'); problem = problem || (i + 1) + '行目の学籍番号を確認してください'; return; }
+    if (!name) { nameEl.classList.add('bad'); problem = problem || (i + 1) + '行目の氏名を入力してください'; return; }
+    if (seen[id]) { idEl.classList.add('bad'); problem = problem || '学籍番号 ' + id + ' が2回登録されています'; return; }
+    seen[id] = true;
+    list.push({ id, name });
+  });
+  if (!problem && !list.length) problem = '発表者を1人以上登録してください';
+  return { list, problem };
+}
+
+function saveDraft() {
+  const rows = regRows().map(tr => [tr.querySelector('.sid').value, tr.querySelector('.sname').value]);
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(rows));
+}
+
+function restoreDraft() {
+  let rows = null;
+  try { rows = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { rows = null; }
+  if (!Array.isArray(rows) || !rows.length) rows = [['', ''], ['', ''], ['', ''], ['', ''], ['', '']];
+  rows.forEach(r => addRow(r[0], r[1]));
+}
+
+function updateStart() {
+  const { problem } = readMembers();
+  const why = !settings ? '設定を読み込めていません' : problem || (!audio.ready ? 'マイクを確認してください' : '');
+  $('startBtn').disabled = !!why;
+  $('startHint').textContent = why;
+}
+
+// ───── 音声の取り込み（マイク → 16kHz → MP3） ─────
+const audio = { ready: false, ctx: null, stream: null, source: null, node: null, level: 0, recording: false };
+const WORKLET = `
+class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) {
+        this.buf[this.n++] = ch[i];
+        if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice(0)); this.n = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('tap', Tap);`;
+
+$('micBtn').addEventListener('click', () => openMic().catch(e => showAlert('err', 'マイクを使えませんでした：' + e.message + '（アドレスバー左のアイコンからマイクを許可してください）', true)));
+$('micSel').addEventListener('change', () => openMic($('micSel').value).catch(e => showAlert('err', e.message)));
+
+async function openMic(deviceId) {
+  if (!audio.ctx) {
+    audio.ctx = new AudioContext();
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+    await audio.ctx.audioWorklet.addModule(url);
+    audio.node = new AudioWorkletNode(audio.ctx, 'tap');
+    audio.node.port.onmessage = e => onSamples(e.data);
+    const mute = audio.ctx.createGain();
+    mute.gain.value = 0;
+    audio.node.connect(mute).connect(audio.ctx.destination);
+  }
+  await audio.ctx.resume();
+  if (audio.source) { audio.source.disconnect(); audio.source = null; }
+  if (audio.stream) audio.stream.getTracks().forEach(t => t.stop());
+  if (DEMO) {
+    audio.source = demoSource(audio.ctx);
+  } else {
+    audio.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: deviceId ? { exact: deviceId } : undefined, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    audio.stream.getAudioTracks()[0].addEventListener('ended', () => {
+      if (audio.recording) showAlert('err', 'マイクが切断されました。マイクの接続を確認してください。', true);
+    });
+    audio.source = audio.ctx.createMediaStreamSource(audio.stream);
+    await listMics();
+  }
+  audio.source.connect(audio.node);
+  audio.ready = true;
+  $('micBtn').textContent = 'マイクOK';
+  $('micBtn').disabled = true;
+  updateStart();
+}
+
+async function listMics() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  const cur = audio.stream.getAudioTracks()[0].getSettings().deviceId;
+  $('micSel').innerHTML = devs.map(d => '<option value="' + esc(d.deviceId) + '"' + (d.deviceId === cur ? ' selected' : '') + '>' + esc(d.label || 'マイク') + '</option>').join('');
+  $('micSel').classList.toggle('hidden', devs.length < 2);
+}
+
+/** 動作確認用：音の大きさが揺れる合成音（?demo=1 のときだけ使う） */
+function demoSource(ctx) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const lfo = ctx.createOscillator();
+  const lfoGain = ctx.createGain();
+  osc.frequency.value = 220; lfo.frequency.value = 3; lfoGain.gain.value = 0.25; gain.gain.value = 0.3;
+  lfo.connect(lfoGain).connect(gain.gain);
+  osc.connect(gain); osc.start(); lfo.start();
+  return gain;
+}
+
+// 48kHz などを 16kHz に間引く（区間の平均をとってから拾う＝簡単なローパス）
+const rs = { carry: new Float32Array(0), t: 0 };
+function resample(input, inRate) {
+  const ratio = inRate / OUT_RATE;
+  const buf = new Float32Array(rs.carry.length + input.length);
+  buf.set(rs.carry); buf.set(input, rs.carry.length);
+  const half = ratio / 2;
+  const out = [];
+  let t = rs.t;
+  while (t + half < buf.length) {
+    const lo = Math.max(0, Math.floor(t - half)), hi = Math.floor(t + half);
+    let sum = 0;
+    for (let i = lo; i <= hi; i++) sum += buf[i];
+    out.push(sum / (hi - lo + 1));
+    t += ratio;
+  }
+  const drop = Math.max(0, Math.floor(t - half) - 1);
+  rs.carry = buf.slice(drop);
+  rs.t = t - drop;
+  return out;
+}
+
+const rec = { encoder: null, pcm: [], mp3: [], mp3Bytes: 0, samples: 0, chunkStartSamples: 0, seq: 0, silentSince: 0, silentAlert: null };
+
+function onSamples(f32) {
+  let sum = 0;
+  for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
+  const rms = Math.sqrt(sum / f32.length);
+  audio.level = Math.max(rms, audio.level);
+  if (!audio.recording) return;
+  const out = resample(f32, audio.ctx.sampleRate);
+  for (let i = 0; i < out.length; i++) rec.pcm.push(Math.max(-32768, Math.min(32767, Math.round(out[i] * 32767))));
+  rec.samples += out.length;
+  while (rec.pcm.length >= 1152) {
+    const mp3 = rec.encoder.encodeBuffer(Int16Array.from(rec.pcm.splice(0, 1152)));
+    if (mp3.length) { rec.mp3.push(mp3); rec.mp3Bytes += mp3.length; }
+  }
+  if (rec.samples - rec.chunkStartSamples >= CHUNK_SECONDS * OUT_RATE) cutChunk(false);
+  // 無音が続いたら知らせる
+  const now = Date.now();
+  if (rms > 0.004) rec.silentSince = now;
+  if (now - rec.silentSince > 20000 && !rec.silentAlert) rec.silentAlert = showAlert('warn', '20秒以上、音がほとんど入っていません。マイクやPCの置き場所を確認してください。', true);
+  if (now - rec.silentSince < 1000 && rec.silentAlert) { rec.silentAlert.remove(); rec.silentAlert = null; }
+}
+
+/** たまったMP3を1つの区切りとして送信キューに入れる。final のときはエンコーダーの残りも出し切る */
+function cutChunk(final) {
+  if (final) {
+    if (rec.pcm.length) {
+      const mp3 = rec.encoder.encodeBuffer(Int16Array.from(rec.pcm.splice(0)));
+      if (mp3.length) { rec.mp3.push(mp3); rec.mp3Bytes += mp3.length; }
+    }
+    const tail = rec.encoder.flush();
+    if (tail.length) { rec.mp3.push(tail); rec.mp3Bytes += tail.length; }
+  }
+  if (!rec.mp3Bytes) return;
+  const bytes = new Uint8Array(rec.mp3Bytes);
+  let k = 0;
+  rec.mp3.forEach(b => { bytes.set(new Uint8Array(b.buffer, b.byteOffset, b.length), k); k += b.length; });
+  rec.mp3 = []; rec.mp3Bytes = 0;
+  const start = rec.chunkStartSamples / OUT_RATE;
+  const dur = (rec.samples - rec.chunkStartSamples) / OUT_RATE;
+  rec.chunkStartSamples = rec.samples;
+  enqueue({ action: 'chunk', seq: rec.seq++, start: round1(start), dur: round1(dur), data: toBase64(bytes) });
+}
+
+function toBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// ───── 送信キュー（1つずつ順番に送り、失敗したら待ってやり直す） ─────
+const queue = [];
+const q = { busy: false, sent: 0, fails: 0, fatal: false, recId: '', eventsSentVersion: -1 };
+
+function enqueue(task) { queue.push(task); pump(); }
+
+async function pump() {
+  if (q.busy || q.fatal) return;
+  q.busy = true;
+  while (queue.length && !q.fatal) {
+    const task = queue[0];
+    const body = Object.assign({ recId: q.recId }, task);
+    const version = ev.version;
+    if (task.action === 'stop' || version !== q.eventsSentVersion) body.events = ev.list;
+    try {
+      const res = await api(task.action, body);
+      queue.shift();
+      q.eventsSentVersion = version;
+      q.fails = 0;
+      if (task.action === 'chunk') q.sent++;
+      if (task.action === 'stop') onStopped(res);
+    } catch (e) {
+      if (e.fatal) {
+        q.fatal = true;
+        showAlert('err', '保存できませんでした：' + e.message, true);
+        $('doneTitle').textContent = '保存できませんでした';
+        $('doneText').textContent = '先生に知らせてください。';
+        break;
+      }
+      q.fails++;
+      renderSend('送信に失敗しました。自動でやり直します…（' + e.message + '）');
+      await sleep(Math.min(30000, 2000 * Math.pow(2, Math.min(q.fails - 1, 4))));
+    }
+    renderSend();
+  }
+  q.busy = false;
+}
+
+function renderSend(msg) {
+  const waiting = queue.filter(t => t.action === 'chunk').length;
+  $('sendState').textContent = msg || ('保存済み ' + q.sent + ' 区切り' + (waiting ? '／送信待ち ' + waiting : '') + (q.fails ? '／やり直し中' : ''));
+  $('sendState').style.color = (q.fails || waiting > 2) ? 'var(--warn)' : '';
+}
+
+// ───── 進行（発表 → 質疑 → 次の発表者 …）と記録 ─────
+const ev = { list: [], version: 0 };
+const nowSec = () => round1(rec.samples / OUT_RATE);
+const beeped = {};
+
+function addEvent(type, m) {
+  ev.list.push({ t: nowSec(), type, id: m ? m.id : '', name: m ? m.name : '' });
+  ev.version++;
+  render();
+}
+
+/** 記録から今の状態を求める（取り消しにも強いように、毎回記録から計算する） */
+function currentState() {
+  let st = { type: 'idle' };
+  ev.list.forEach((e, k) => {
+    if (e.type === 'present') st = { type: 'present', i: members.findIndex(m => m.id === e.id), t0: e.t, k };
+    else if (e.type === 'qa' && st.i !== undefined) st = { type: 'qa', i: st.i, t0: e.t, k };
+    else if (e.type === 'end') st = { type: 'done', t0: e.t, k };
+  });
+  return st;
+}
+
+function nextLabel(i) {
+  return (i + 1) + '番 ' + members[i].name + ' さんの発表を始める';
+}
+
+function render() {
+  const st = currentState();
+  const last = members.length - 1;
+  const hasQa = settings.qaMin > 0;
+  let main = null, sub = null;
+  if (st.type === 'idle') {
+    $('phaseText').textContent = '発表の開始前';
+    main = { label: '▶ ' + nextLabel(0), run: () => addEvent('present', members[0]) };
+  } else if (st.type === 'present') {
+    $('phaseText').textContent = (st.i + 1) + '番 ' + members[st.i].name + ' さん（' + members[st.i].id + '）の発表';
+    const goNext = st.i < last ? { label: (hasQa ? '質疑なしで ' : '▶ ') + nextLabel(st.i + 1), run: () => addEvent('present', members[st.i + 1]) }
+      : { label: (hasQa ? '質疑なしで' : '■') + ' 全員終了・録音を終了する', run: finishAll };
+    if (hasQa) { main = { label: '▶ 質疑応答に入る', run: () => addEvent('qa', members[st.i]) }; sub = goNext; }
+    else main = goNext;
+  } else if (st.type === 'qa') {
+    $('phaseText').textContent = (st.i + 1) + '番 ' + members[st.i].name + ' さんへの質疑応答';
+    main = st.i < last ? { label: '▶ ' + nextLabel(st.i + 1), run: () => addEvent('present', members[st.i + 1]) }
+      : { label: '■ 全員終了・録音を終了する', run: finishAll };
+  } else {
+    $('phaseText').textContent = '全員の発表が終わりました';
+    main = { label: '■ 録音を終了する', run: finishAll };
+  }
+  $('mainBtn').textContent = main.label;
+  $('mainBtn').onclick = main.run;
+  $('subBtn').classList.toggle('hidden', !sub);
+  if (sub) { $('subBtn').textContent = sub.label; $('subBtn').onclick = sub.run; }
+  $('undoBtn').disabled = !ev.list.length;
+
+  // 質問ボタン（発表中・質疑中に表示。発表者本人は除く）
+  const showQ = st.type === 'present' || st.type === 'qa';
+  $('qBox').classList.toggle('hidden', !showQ);
+  if (showQ) {
+    $('qBtns').innerHTML = members.map((m, i) => i === st.i ? '' : '<button class="small" data-q="' + i + '">' + esc(m.name) + '</button>').join('') +
+      '<button class="small" data-q="other">その他（先生・ほかの人）</button>';
+  }
+  renderProgress(st);
+  tick();
+}
+
+$('qBtns').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const m = b.dataset.q === 'other' ? { id: '', name: 'その他' } : members[Number(b.dataset.q)];
+  addEvent('question', m);
+  b.textContent = '✓ ' + b.textContent;
+});
+
+$('undoBtn').addEventListener('click', () => {
+  const lastEv = ev.list[ev.list.length - 1];
+  if (!lastEv) return;
+  const what = lastEv.type === 'present' ? lastEv.name + 'さんの発表開始' : lastEv.type === 'qa' ? '質疑応答の開始' : lastEv.type === 'question' ? lastEv.name + 'さんの質問' : '全員終了';
+  if (!confirm('「' + what + '」を取り消しますか？（録音は続きます）')) return;
+  ev.list.pop(); ev.version++;
+  render();
+});
+
+/** 各発表者の発表・質疑にかかった時間を記録から計算する */
+function durations() {
+  const res = members.map(() => ({ present: null, qa: null, questions: 0 }));
+  let cur = null;
+  const close = t => { if (cur) { const d = res[cur.i]; d[cur.type] = (d[cur.type] || 0) + (t - cur.t0); } };
+  ev.list.forEach(e => {
+    if (e.type === 'present') { close(e.t); cur = { type: 'present', i: members.findIndex(m => m.id === e.id), t0: e.t }; }
+    else if (e.type === 'qa' && cur) { close(e.t); cur = { type: 'qa', i: cur.i, t0: e.t }; }
+    else if (e.type === 'end') { close(e.t); cur = null; }
+    else if (e.type === 'question') { const i = members.findIndex(m => m.id === e.id); if (i >= 0) res[i].questions++; }
+  });
+  return { res, cur };
+}
+
+function renderProgress(st) {
+  const { res, cur } = durations();
+  const now = nowSec();
+  $('progTable').innerHTML = members.map((m, i) => {
+    const d = res[i];
+    const live = cur && cur.i === i ? now - cur.t0 : 0;
+    const p = (d.present || 0) + (cur && cur.i === i && cur.type === 'present' ? live : 0);
+    const qa = (d.qa || 0) + (cur && cur.i === i && cur.type === 'qa' ? live : 0);
+    const status = cur && cur.i === i ? (cur.type === 'present' ? '発表中' : '質疑中') : (d.present != null ? '済' : '待ち');
+    return '<tr class="' + (st.i === i && st.type !== 'done' ? 'cur' : '') + '"><td>' + (i + 1) + '. ' + esc(m.name) + ' <span class="muted">' + esc(m.id) + '</span></td>' +
+      '<td>' + status + '</td><td class="t">' + (p ? '発表 ' + fmt(p) : '') + (qa ? '・質疑 ' + fmt(qa) : '') + '</td>' +
+      '<td class="t">' + (d.questions ? '質問した ' + d.questions + '回' : '') + '</td></tr>';
+  }).join('');
+}
+
+/** タイマー表示（0.5秒ごと）。時間を過ぎても録音は止めず、超過時間を表示する */
+function tick() {
+  $('elapsed').textContent = fmt(nowSec());
+  const st = currentState();
+  const cd = $('countdown');
+  if (st.type !== 'present' && st.type !== 'qa') {
+    cd.textContent = st.type === 'done' ? '終了' : '--:--';
+    cd.className = 'countdown';
+    $('cdSub').textContent = st.type === 'idle' ? '1番の人の発表が始まったら、上のボタンを押してください' : '下の「録音を終了する」を押してください';
+    return;
+  }
+  const limit = (st.type === 'present' ? settings.presentMin : settings.qaMin) * 60;
+  const used = nowSec() - st.t0;
+  const left = limit - used;
+  cd.textContent = left >= 0 ? fmt(left) : '+' + fmt(-left);
+  cd.className = 'countdown' + (left < 0 ? ' over' : left <= 60 ? ' soon' : '');
+  $('cdSub').textContent = left >= 0
+    ? (st.type === 'present' ? '発表' : '質疑') + 'の残り時間（目安 ' + fmt(limit) + '）'
+    : '目安の ' + fmt(limit) + ' を ' + fmt(-left) + ' 過ぎています。録音は続いています。終わったら上のボタンで次へ進んでください';
+  const key = st.k;
+  if (settings.sound && limit >= 120 && left <= 60 && left > 55 && !beeped[key + 'w']) { beeped[key + 'w'] = true; beep(1); }
+  if (settings.sound && left <= 0 && left > -5 && !beeped[key + 'o']) { beeped[key + 'o'] = true; beep(2); }
+}
+
+function beep(times) {
+  if (!audio.ctx) return;
+  for (let n = 0; n < times; n++) {
+    const t = audio.ctx.currentTime + n * 0.35;
+    const o = audio.ctx.createOscillator(), g = audio.ctx.createGain();
+    o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.15, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    o.connect(g).connect(audio.ctx.destination);
+    o.start(t); o.stop(t + 0.3);
+  }
+}
+
+// ───── 録音の開始・終了 ─────
+let timerId = 0, wakeLock = null;
+
+$('startBtn').addEventListener('click', async () => {
+  const { list, problem } = readMembers();
+  if (problem) { updateStart(); return; }
+  const names = list.map((m, i) => (i + 1) + '. ' + m.id + ' ' + m.name).join('\n');
+  if (!confirm('この順番で録音を始めます。よろしいですか？\n\n' + names)) return;
+  members = list;
+  $('startBtn').disabled = true;
+  $('startBtn').textContent = '準備中…';
+  try {
+    const res = await api('start', { members });
+    if (res.warning) showAlert('warn', res.warning, true);
+    q.recId = res.recId;
+    localStorage.setItem(ACTIVE_KEY, JSON.stringify({ recId: res.recId, label: members.map(m => m.name).join('・'), at: Date.now() }));
+  } catch (e) {
+    showAlert('err', '録音を始められませんでした：' + e.message, true);
+    $('startBtn').textContent = '● 録音開始';
+    updateStart();
+    return;
+  }
+  rec.encoder = new lamejs.Mp3Encoder(1, OUT_RATE, KBPS);
+  rec.silentSince = Date.now();
+  rs.carry = new Float32Array(0); rs.t = 0;
+  audio.recording = true;
+  $('setup').classList.add('hidden');
+  $('recording').classList.remove('hidden');
+  render();
+  renderSend();
+  timerId = setInterval(() => { tick(); renderProgress(currentState()); }, 500);
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* 使えないブラウザでは何もしない */ }
+});
+
+function finishAll() {
+  const st = currentState();
+  const msg = st.type === 'done' || st.type === 'qa' || (st.type === 'present' && st.i === members.length - 1)
+    ? '全員の発表が終わりましたか？\n録音を終了して保存します。'
+    : 'まだ全員の発表が終わっていません。\nそれでも録音を終了して保存しますか？';
+  if (!confirm(msg)) return;
+  if (st.type !== 'done' && st.type !== 'idle') ev.list.push({ t: nowSec(), type: 'end', id: '', name: '' });
+  ev.version++;
+  stopRecording();
+}
+$('stopBtn').addEventListener('click', finishAll);
+
+function stopRecording() {
+  audio.recording = false;
+  clearInterval(timerId);
+  cutChunk(true);
+  enqueue({ action: 'stop', total: rec.seq });
+  if (audio.stream) audio.stream.getTracks().forEach(t => t.stop());
+  if (rec.silentAlert) { rec.silentAlert.remove(); rec.silentAlert = null; }
+  if (wakeLock) wakeLock.release().catch(() => {});
+  $('recording').classList.add('hidden');
+  $('done').classList.remove('hidden');
+  const t = setInterval(() => {
+    if (!queue.length || q.fatal) { clearInterval(t); return; }
+    const n = queue.filter(x => x.action === 'chunk').length;
+    $('doneText').textContent = n ? '残り ' + n + ' 区切りを送信中です。このページを閉じずにお待ちください。' : '録音を1つのファイルにまとめています…（1分ほどかかることがあります）';
+  }, 500);
+}
+
+function onStopped(res) {
+  localStorage.removeItem(ACTIVE_KEY);
+  localStorage.removeItem(DRAFT_KEY);
+  $('doneTitle').textContent = '保存しました';
+  $('doneText').textContent = '録音時間 約' + (res.minutes || 0) + '分。先生のGoogleドライブに「' + (res.name || '') + '」として保存されました。このページは閉じてかまいません。' +
+    (res.missing && res.missing.length ? '（' + res.missing.length + ' 区切りぶん届かなかった部分があります）' : '');
+  $('againBtn').classList.remove('hidden');
+}
+$('againBtn').addEventListener('click', () => location.reload());
+
+window.addEventListener('beforeunload', e => {
+  if (audio.recording || queue.length) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// 前回、終了ボタンを押す前にページが閉じられた録音の後始末
+function resumeCheck() {
+  let active = null;
+  try { active = JSON.parse(localStorage.getItem(ACTIVE_KEY) || 'null'); } catch (e) { active = null; }
+  if (!active) return;
+  const box = showAlert('warn', '', true);
+  box.textContent = '前回の録音（' + active.label + '、' + new Date(active.at).toLocaleTimeString('ja-JP') + ' 開始）が終了されていません。そこまでの録音は保存されています。 ';
+  const btn = document.createElement('button');
+  btn.className = 'small';
+  btn.textContent = '前回の録音を終了する';
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const res = await api('stop', { recId: active.recId, total: 0 });
+      localStorage.removeItem(ACTIVE_KEY);
+      box.className = 'alert ok';
+      box.textContent = '前回の録音を保存しました（約' + (res.minutes || 0) + '分）。';
+    } catch (e) {
+      if (e.fatal) { localStorage.removeItem(ACTIVE_KEY); box.remove(); return; }
+      btn.disabled = false;
+      showAlert('err', e.message);
+    }
+  };
+  box.appendChild(btn);
+}
+
+// ───── メーター・小物 ─────
+(function meterLoop() {
+  const w = Math.min(100, Math.round(audio.level * 400)) + '%';
+  $('meter').style.width = w;
+  $('meter2').style.width = w;
+  audio.level *= 0.9;
+  requestAnimationFrame(meterLoop);
+})();
+
+function fmt(sec) { sec = Math.max(0, Math.floor(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
+function round1(x) { return Math.round(x * 10) / 10; }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+init();
+</script>
+</body>
+</html>
