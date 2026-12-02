@@ -178,7 +178,14 @@ function showAlert(kind, text, keep) {
 }
 
 async function api(action, body) {
-  const res = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action, token: TOKEN }, body || {})) });
+  let res;
+  try {
+    res = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action, token: TOKEN }, body || {})) });
+  } catch (e) {
+    // ネットが切れている、またはリンクの受け口がログイン必須・未許可などで読めない
+    throw new Error(navigator.onLine === false ? 'インターネットにつながっていません'
+      : '先生の受け口につながりません（通信が不安定か、リンクが古い可能性があります。続く場合は先生に知らせてください）');
+  }
   if (!res.ok) throw new Error('通信エラー（' + res.status + '）');
   const json = await res.json();
   if (!json.ok) {
