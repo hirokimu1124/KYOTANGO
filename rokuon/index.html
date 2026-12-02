@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src https://script.google.com https://script.googleusercontent.com http://localhost:8765; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>発表会の録音</title>
 <style>
   :root { --ink:#1f2933; --sub:#52606d; --line:#d9e2ec; --bg:#f5f7fa; --main:#2563eb; --rec:#dc2626; --ok:#15803d; --warn:#b45309; }
@@ -157,11 +158,23 @@ const KBPS = 32;
 const DRAFT_KEY = 'rokuon-draft';
 
 // ───── 接続先（リンクの # 以降：api=GASのURL, k=合言葉） ─────
+// ・送信先は Google Apps Script のウェブアプリだけを認める（偽のリンクで録音を別のサーバーへ送らせないため）
+// ・合言葉はアドレスバーから消し、このタブの中（sessionStorage）だけに置く。共用PCに残さない
+const LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+const DEMO = LOCAL && new URLSearchParams(location.search).get('demo') === '1';   // 合成音での動作確認は手元だけ
+const isAllowedApi = u => /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u) || (LOCAL && /^http:\/\/localhost:\d+\/api$/.test(u));
+// 古い版が localStorage に残した合言葉を読み取ってから消す（未送信の控えの移し替えにだけ使う）
+const LEGACY_CREDS = { api: localStorage.getItem('rokuon-api') || '', token: localStorage.getItem('rokuon-k') || '' };
+localStorage.removeItem('rokuon-api'); localStorage.removeItem('rokuon-k');
 const params = new URLSearchParams(location.hash.slice(1));
-const DEMO = new URLSearchParams(location.search).get('demo') === '1';
-const API = params.get('api') || localStorage.getItem('rokuon-api') || '';
-const TOKEN = params.get('k') || localStorage.getItem('rokuon-k') || '';
-if (params.get('api')) { localStorage.setItem('rokuon-api', API); localStorage.setItem('rokuon-k', TOKEN); }
+if (params.get('api')) {
+  sessionStorage.setItem('rokuon-api', params.get('api'));
+  sessionStorage.setItem('rokuon-k', params.get('k') || '');
+  history.replaceState(null, '', location.pathname + location.search);
+}
+const API_RAW = sessionStorage.getItem('rokuon-api') || '';
+const API = isAllowedApi(API_RAW) ? API_RAW : '';
+const TOKEN = API ? (sessionStorage.getItem('rokuon-k') || '') : '';
 
 const $ = id => document.getElementById(id);
 let settings = null;      // { presentMin, qaMin, sound, maxPresenters }
@@ -176,10 +189,12 @@ function showAlert(kind, text, keep) {
   return div;
 }
 
-async function api(action, body) {
+async function api(action, body, creds) {
+  const url = creds ? creds.api : API, token = creds ? creds.token : TOKEN;
+  if (!isAllowedApi(url)) throw Object.assign(new Error('送信先が正しくありません'), { fatal: true });
   let res;
   try {
-    res = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action, token: TOKEN }, body || {})) });
+    res = await fetch(url, { method: 'POST', body: JSON.stringify(Object.assign({ action, token }, body || {})) });
   } catch (e) {
     // ネットが切れている、またはリンクの受け口がログイン必須・未許可などで読めない
     throw new Error(navigator.onLine === false ? 'インターネットにつながっていません'
@@ -199,12 +214,17 @@ async function api(action, body) {
 // ───── 準備画面：発表者の登録 ─────
 async function init() {
   restoreDraft();
+  resumePending();
+  if (API_RAW && !API) {
+    showAlert('err', 'このリンクの送信先は、先生のGoogle Apps Scriptではありません。偽のリンクの可能性があるので、録音しないで先生に知らせてください。', true);
+    $('planText').textContent = '—';
+    return;
+  }
   if (!API || !TOKEN) {
     showAlert('err', 'このページは先生から配布されたリンクから開いてください（リンクの最後まで含めて開く必要があります）。', true);
     $('planText').textContent = '—';
     return;
   }
-  resumePending();
   try {
     settings = (await api('config')).settings;
     $('planText').textContent = '目安の時間（先生の設定）：1人あたり 発表 ' + settings.presentMin + '分' +
@@ -467,7 +487,7 @@ const dbAll = () => dbRun('readonly', s => s.getAll());
 /** 今の送信待ちをブラウザに保管する（書き込みは順番に行う） */
 function persist() {
   if (!store.ok) return;
-  const snap = { key: SESSION, recId: q.recId, queue: queue.slice(), events: ev.list.slice(), label: members.map(m => m.name).join('・'), at: rec.startedAt || Date.now() };
+  const snap = { key: SESSION, recId: q.recId, queue: queue.slice(), events: ev.list.slice(), label: members.map(m => m.name).join('・'), at: rec.startedAt || Date.now(), api: API, token: TOKEN };
   store.chain = store.chain.then(() => dbPut(snap)).catch(e => storageFailed(e));
 }
 function forget() {
@@ -705,6 +725,7 @@ $('startBtn').addEventListener('click', async () => {
 });
 
 function finishAll() {
+  if (!audio.recording) return;
   const st = currentState();
   const msg = st.type === 'done' || st.type === 'qa' || (st.type === 'present' && st.i === members.length - 1)
     ? '全員の発表が終わりましたか？\n録音を終了して保存します。'
@@ -759,7 +780,7 @@ async function resumePending() {
   try {
     // 古い版の「終了されていない録音」の印を、新しい控えの形に移す
     const legacy = JSON.parse(localStorage.getItem('rokuon-active') || 'null');
-    if (legacy && legacy.recId) await dbPut({ key: 'legacy-' + legacy.recId, recId: legacy.recId, queue: [], events: null, label: legacy.label || '', at: legacy.at });
+    if (legacy && legacy.recId && isAllowedApi(LEGACY_CREDS.api)) await dbPut({ key: 'legacy-' + legacy.recId, recId: legacy.recId, queue: [], events: null, label: legacy.label || '', at: legacy.at, api: LEGACY_CREDS.api, token: LEGACY_CREDS.token });
     localStorage.removeItem('rokuon-active');
     list = await dbAll();
   } catch (e) {
@@ -776,6 +797,8 @@ async function resumePending() {
 }
 
 async function sendLeftover(r) {
+  const creds = { api: r.api, token: r.token };
+  if (!isAllowedApi(creds.api || '')) { await dbDel(r.key).catch(() => {}); return; }
   const tasks = r.queue.slice();
   let recId = r.recId;
   if (!recId && !tasks.some(t => t.action === 'start')) { await dbDel(r.key).catch(() => {}); return; }
@@ -787,7 +810,7 @@ async function sendLeftover(r) {
     const t = tasks[0];
     const body = t.action === 'start' ? Object.assign({}, t) : Object.assign({ recId }, t, r.events ? { events: r.events } : {});
     try {
-      const res = await api(t.action, body);
+      const res = await api(t.action, body, creds);
       tasks.shift();
       if (t.action === 'start') recId = res.recId;
       fails = 0;
