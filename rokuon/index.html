@@ -154,7 +154,6 @@
 const CHUNK_SECONDS = 30;
 const OUT_RATE = 16000;
 const KBPS = 32;
-const ACTIVE_KEY = 'rokuon-active';
 const DRAFT_KEY = 'rokuon-draft';
 
 // ───── 接続先（リンクの # 以降：api=GASのURL, k=合言葉） ─────
@@ -205,7 +204,7 @@ async function init() {
     $('planText').textContent = '—';
     return;
   }
-  resumeCheck();
+  resumePending();
   try {
     settings = (await api('config')).settings;
     $('planText').textContent = '目安の時間（先生の設定）：1人あたり 発表 ' + settings.presentMin + '分' +
@@ -438,11 +437,57 @@ function toBase64(bytes) {
   return btoa(s);
 }
 
+// ───── 送りきれていない分をブラウザ内（IndexedDB）にも保管する ─────
+// 終了ボタンのあと、送信が終わる前にページを閉じても、次にこのページを開いたときに残りを送る
+const SESSION = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const ALIVE = 'rokuon-alive-';   // 録音・送信中のページが数秒ごとに時刻を書く（別のタブの録音を横取りしないため）
+const store = { db: null, ok: true, chain: Promise.resolve(), warned: false };
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('rokuon', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('pending', { keyPath: 'key' });
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function dbRun(mode, fn) {
+  if (!store.db) store.db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = store.db.transaction('pending', mode);
+    const req = fn(tx.objectStore('pending'));
+    tx.oncomplete = () => resolve(req && req.result);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+const dbPut = v => dbRun('readwrite', s => s.put(v));
+const dbDel = k => dbRun('readwrite', s => s.delete(k));
+const dbAll = () => dbRun('readonly', s => s.getAll());
+
+/** 今の送信待ちをブラウザに保管する（書き込みは順番に行う） */
+function persist() {
+  if (!store.ok) return;
+  const snap = { key: SESSION, recId: q.recId, queue: queue.slice(), events: ev.list.slice(), label: members.map(m => m.name).join('・'), at: rec.startedAt || Date.now() };
+  store.chain = store.chain.then(() => dbPut(snap)).catch(e => storageFailed(e));
+}
+function forget() {
+  store.chain = store.chain.then(() => dbDel(SESSION)).catch(e => storageFailed(e));
+}
+function storageFailed(e) {
+  store.ok = false;
+  if (!store.warned) {
+    store.warned = true;
+    showAlert('warn', 'このブラウザでは録音の控えを保存できません（' + (e && e.message || e) + '）。終了後は「届きました」と出るまでページを開いたままにしてください。', true);
+  }
+}
+function heartbeat() { localStorage.setItem(ALIVE + SESSION, String(Date.now())); }
+window.addEventListener('pagehide', () => localStorage.removeItem(ALIVE + SESSION));
+
 // ───── 送信キュー（1つずつ順番に送り、失敗したら待ってやり直す） ─────
 const queue = [];
 const q = { busy: false, sent: 0, fails: 0, fatal: false, recId: '', eventsSentVersion: -1 };
 
-function enqueue(task) { queue.push(task); pump(); }
+function enqueue(task) { queue.push(task); persist(); pump(); }
 
 async function pump() {
   if (q.busy || q.fatal) return;
@@ -460,10 +505,11 @@ async function pump() {
       q.fails = 0;
       if (task.action === 'start') onStarted(res);
       if (task.action === 'chunk') q.sent++;
-      if (task.action === 'stop') onStopped(res);
+      if (task.action === 'stop') onStopped(res); else persist();
     } catch (e) {
       if (e.fatal) {
         q.fatal = true;
+        forget();
         showAlert('err', '保存できませんでした：' + e.message, true);
         $('doneTitle').textContent = '保存できませんでした';
         $('doneText').textContent = '先生に知らせてください。';
@@ -492,6 +538,7 @@ const beeped = {};
 function addEvent(type, m) {
   ev.list.push({ t: nowSec(), type, id: m ? m.id : '', name: m ? m.name : '' });
   ev.version++;
+  persist();
   render();
 }
 
@@ -640,6 +687,9 @@ $('startBtn').addEventListener('click', async () => {
   const names = list.map((m, i) => (i + 1) + '. ' + m.id + ' ' + m.name).join('\n');
   if (!confirm('この順番で録音を始めます。よろしいですか？\n\n' + names)) return;
   members = list;
+  rec.startedAt = Date.now();
+  heartbeat();
+  setInterval(heartbeat, 5000);
   // サーバーの準備（フォルダ作成など）を待たずに録音を始める。開始の連絡はキューの先頭で裏で送る
   enqueue({ action: 'start', members });
   rec.encoder = new lamejs.Mp3Encoder(1, OUT_RATE, KBPS);
@@ -676,59 +726,82 @@ function stopRecording() {
   if (audio.stream) audio.stream.getTracks().forEach(t => t.stop());
   if (rec.silentAlert) { rec.silentAlert.remove(); rec.silentAlert = null; }
   if (wakeLock) wakeLock.release().catch(() => {});
+  localStorage.removeItem(DRAFT_KEY);
+  // 待たせずに終了画面を出す。残りの送信は裏で続け、ブラウザにも控えを保管してある
   $('recording').classList.add('hidden');
   $('done').classList.remove('hidden');
-  const t = setInterval(() => {
-    if (!queue.length || q.fatal) { clearInterval(t); return; }
-    const n = queue.filter(x => x.action === 'chunk').length;
-    $('doneText').textContent = n ? '残り ' + n + ' 区切りを送信中です。このページを閉じずにお待ちください。' : '保存を確認しています…';
-  }, 500);
+  $('doneTitle').textContent = '録音を終了しました（録音時間 ' + fmt(rec.totalSec) + '）';
+  $('doneText').textContent = '最後の部分を先生のドライブに送っています（数秒）。このまま閉じても、次にこのページを開いたときに自動で送られます。数秒そのままにしておくと確実です。';
+  $('againBtn').classList.remove('hidden');
 }
 
 function onStarted(res) {
   q.recId = res.recId;
   if (res.warning) showAlert('warn', res.warning, true);
-  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ recId: res.recId, label: members.map(m => m.name).join('・'), at: Date.now() }));
 }
 
 function onStopped(res) {
-  localStorage.removeItem(ACTIVE_KEY);
-  localStorage.removeItem(DRAFT_KEY);
-  $('doneTitle').textContent = '保存しました';
-  $('doneText').textContent = '録音時間 ' + fmt(rec.totalSec || 0) + '。録音は先生のGoogleドライブに届きました。このページは閉じてかまいません。' +
+  forget();
+  $('doneText').textContent = '✓ すべて先生のGoogleドライブに届きました。このページは閉じてかまいません。' +
     '（数分以内に「' + (res.name || '') + '」という1つのファイルにまとめられます）';
-  $('againBtn').classList.remove('hidden');
+  $('doneText').style.color = 'var(--ok)';
 }
 $('againBtn').addEventListener('click', () => location.reload());
 
 window.addEventListener('beforeunload', e => {
-  if (audio.recording || queue.length) { e.preventDefault(); e.returnValue = ''; }
+  // 録音中だけ確認する（終了後の送信待ちは控えがあるので、閉じても次回送られる）
+  if (audio.recording) { e.preventDefault(); e.returnValue = ''; }
 });
 
-// 前回、終了ボタンを押す前にページが閉じられた録音の後始末
-function resumeCheck() {
-  let active = null;
-  try { active = JSON.parse(localStorage.getItem(ACTIVE_KEY) || 'null'); } catch (e) { active = null; }
-  if (!active) return;
-  const box = showAlert('warn', '', true);
-  box.textContent = '前回の録音（' + active.label + '、' + new Date(active.at).toLocaleTimeString('ja-JP') + ' 開始）が終了されていません。そこまでの録音は保存されています。 ';
-  const btn = document.createElement('button');
-  btn.className = 'small';
-  btn.textContent = '前回の録音を終了する';
-  btn.onclick = async () => {
-    btn.disabled = true;
+/** 前に開いたときに送りきれなかった録音（閉じた・電池切れなど）を探して、残りを送る */
+async function resumePending() {
+  let list;
+  try {
+    // 古い版の「終了されていない録音」の印を、新しい控えの形に移す
+    const legacy = JSON.parse(localStorage.getItem('rokuon-active') || 'null');
+    if (legacy && legacy.recId) await dbPut({ key: 'legacy-' + legacy.recId, recId: legacy.recId, queue: [], events: null, label: legacy.label || '', at: legacy.at });
+    localStorage.removeItem('rokuon-active');
+    list = await dbAll();
+  } catch (e) {
+    storageFailed(e);
+    return;
+  }
+  for (const r of list) {
+    if (r.key === SESSION) continue;
+    const alive = Number(localStorage.getItem(ALIVE + r.key) || 0);
+    if (Date.now() - alive < 20000) continue;  // 別のタブで録音・送信中
+    localStorage.removeItem(ALIVE + r.key);
+    sendLeftover(r);
+  }
+}
+
+async function sendLeftover(r) {
+  const tasks = r.queue.slice();
+  let recId = r.recId;
+  if (!recId && !tasks.some(t => t.action === 'start')) { await dbDel(r.key).catch(() => {}); return; }
+  // 終了ボタンが押される前に閉じられた録音は、ここで終了の連絡をする
+  if (!tasks.some(t => t.action === 'stop')) tasks.push({ action: 'stop', total: 0 });
+  const box = showAlert('warn', '前回の録音（' + (r.label || '名前なし') + '、' + new Date(r.at).toLocaleTimeString('ja-JP') + ' 開始）の残りを先生のドライブに送っています…', true);
+  let fails = 0;
+  while (tasks.length) {
+    const t = tasks[0];
+    const body = t.action === 'start' ? Object.assign({}, t) : Object.assign({ recId }, t, r.events ? { events: r.events } : {});
     try {
-      const res = await api('stop', { recId: active.recId, total: 0 });
-      localStorage.removeItem(ACTIVE_KEY);
-      box.className = 'alert ok';
-      box.textContent = '前回の録音を保存しました。数分以内に1つのファイルにまとめられます。';
+      const res = await api(t.action, body);
+      tasks.shift();
+      if (t.action === 'start') recId = res.recId;
+      fails = 0;
+      if (tasks.length) await dbPut(Object.assign({}, r, { recId, queue: tasks.slice() })).catch(() => {});
     } catch (e) {
-      if (e.fatal) { localStorage.removeItem(ACTIVE_KEY); box.remove(); return; }
-      btn.disabled = false;
-      showAlert('err', e.message);
+      if (e.fatal) break;  // すでに終了済みなど。送り直しても通らない
+      fails++;
+      await sleep(Math.min(30000, 2000 * Math.pow(2, Math.min(fails - 1, 4))));
     }
-  };
-  box.appendChild(btn);
+  }
+  await dbDel(r.key).catch(() => {});
+  box.className = 'alert ok';
+  box.textContent = '前回の録音（' + (r.label || '名前なし') + '）の残りを送りました。';
+  setTimeout(() => box.remove(), 15000);
 }
 
 // ───── メーター・小物 ─────
